@@ -61,14 +61,25 @@ func onConnection(ctx context.Context, stop context.CancelFunc, connection *amqp
 			anyErrors <- err
 			return
 		}
-		if err := gameplayloop(ctx, stop, username, gamestate); err != nil {
+		if err := pubsub.SubscribeJSON(
+			connection,
+			routing.ExchangePerilTopic,
+			"army_moves."+username,
+			"army_moves.*",
+			pubsub.Transient,
+			handlerMove(gamestate),
+		); err != nil {
+			anyErrors <- err
+			return
+		}
+		if err := gameplayloop(ctx, stop, connection, username, gamestate); err != nil {
 			anyErrors <- err
 			return
 		}
 	}()
 }
 
-func gameplayloop(ctx context.Context, stop context.CancelFunc, username string, gamestate *gamelogic.GameState) error {
+func gameplayloop(ctx context.Context, stop context.CancelFunc, connection *amqp.Connection, username string, gamestate *gamelogic.GameState) error {
 quit:
 	for {
 		userinputs := gamelogic.GetInput()
@@ -85,6 +96,22 @@ quit:
 				break
 			}
 			fmt.Printf("Moved units to %v\n", armyMove.ToLocation)
+			ch, err := connection.Channel()
+			if err != nil {
+				fmt.Println("Cannot open channel:", err)
+				break
+			}
+			if err := pubsub.PublishJSON(
+				ctx,
+				ch,
+				routing.ExchangePerilTopic,
+				"army_moves."+username,
+				armyMove,
+			); err != nil {
+				fmt.Println("Cannot publish json:", err)
+				break
+			}
+			fmt.Printf("Successfully published by %s\n", username)
 		case "spawn":
 			if err := gamestate.CommandSpawn(userinputs); err != nil {
 				fmt.Println("Cannot spawn unit:", err)
@@ -120,5 +147,12 @@ func handlerPause(gs *gamelogic.GameState) func(routing.PlayingState) {
 	return func(ps routing.PlayingState) {
 		defer fmt.Print("> ")
 		gs.HandlePause(ps)
+	}
+}
+
+func handlerMove(gs *gamelogic.GameState) func(gamelogic.ArmyMove) {
+	return func(move gamelogic.ArmyMove) {
+		defer fmt.Print("> ")
+		gs.HandleMove(move)
 	}
 }
