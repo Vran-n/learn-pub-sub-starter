@@ -20,19 +20,19 @@ func main() {
 	anyErrors := make(chan error, 1)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, anyErrors); err != nil {
+	if err := run(ctx, stop, anyErrors); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(ctx context.Context, anyErrors chan error) error {
+func run(ctx context.Context, stop context.CancelFunc, anyErrors chan error) error {
 	fmt.Println("Starting Peril client...")
 	connection, err := amqp.Dial(CONNECTION_URL)
 	if err != nil {
 		return err
 	}
 	fmt.Println("Successfully connected!")
-	onConnection(ctx, connection, anyErrors)
+	onConnection(ctx, stop, connection, anyErrors)
 
 	select {
 	case <-ctx.Done():
@@ -42,7 +42,7 @@ func run(ctx context.Context, anyErrors chan error) error {
 	}
 }
 
-func onConnection(ctx context.Context, connection *amqp.Connection, anyErrors chan<- error) {
+func onConnection(ctx context.Context, stop context.CancelFunc, connection *amqp.Connection, anyErrors chan<- error) {
 	go func() {
 		username, err := gamelogic.ClientWelcome()
 		if err != nil {
@@ -50,18 +50,64 @@ func onConnection(ctx context.Context, connection *amqp.Connection, anyErrors ch
 			return
 		}
 
-		_, _, err2 := pubsub.DeclareThenBind(
+		if _, _, err := pubsub.DeclareThenBind(
 			connection,
 			"peril_direct",
 			"pause."+username,
 			routing.PauseKey,
 			"transient",
-		)
-		if err2 != nil {
-			anyErrors <- err2
+		); err != nil {
+			anyErrors <- err
+			return
+		}
+
+		if err := gameplayloop(ctx, stop, username); err != nil {
+			anyErrors <- err
 			return
 		}
 	}()
+}
+
+func gameplayloop(ctx context.Context, stop context.CancelFunc, username string) error {
+	gamestate := gamelogic.NewGameState(username)
+
+quit:
+	for {
+		userinputs := gamelogic.GetInput()
+		if len(userinputs) == 0 {
+			continue
+		}
+		cmd := userinputs[0]
+
+		switch cmd {
+		case "move":
+			armyMove, err := gamestate.CommandMove(userinputs)
+			if err != nil {
+				fmt.Println("Cannot move unit:", err)
+				break
+			}
+			fmt.Printf("Moved units to %v\n", armyMove.ToLocation)
+		case "spawn":
+			if err := gamestate.CommandSpawn(userinputs); err != nil {
+				fmt.Println("Cannot spawn unit:", err)
+			}
+		case "status":
+			gamestate.CommandStatus()
+		case "spam":
+			fmt.Println("Spamming not allowed yet!")
+		case "help":
+			gamelogic.PrintClientHelp()
+		case "quit":
+			gamelogic.PrintQuit()
+			break quit
+		default:
+			fmt.Println("Unknown command!")
+			gamelogic.PrintClientHelp()
+		}
+	}
+	fmt.Println("Quitting...")
+	stop()
+	return nil
 }
 
 func shutdown(connection *amqp.Connection) error {
