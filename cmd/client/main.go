@@ -49,28 +49,26 @@ func onConnection(ctx context.Context, stop context.CancelFunc, connection *amqp
 			anyErrors <- err
 			return
 		}
-
-		if _, _, err := pubsub.DeclareThenBind(
+		gamestate := gamelogic.NewGameState(username)
+		if err := pubsub.SubscribeJSON(
 			connection,
-			"peril_direct",
+			routing.ExchangePerilDirect,
 			"pause."+username,
 			routing.PauseKey,
-			"transient",
+			pubsub.Transient,
+			handlerPause(gamestate),
 		); err != nil {
 			anyErrors <- err
 			return
 		}
-
-		if err := gameplayloop(ctx, stop, username); err != nil {
+		if err := gameplayloop(ctx, stop, username, gamestate); err != nil {
 			anyErrors <- err
 			return
 		}
 	}()
 }
 
-func gameplayloop(ctx context.Context, stop context.CancelFunc, username string) error {
-	gamestate := gamelogic.NewGameState(username)
-
+func gameplayloop(ctx context.Context, stop context.CancelFunc, username string, gamestate *gamelogic.GameState) error {
 quit:
 	for {
 		userinputs := gamelogic.GetInput()
@@ -116,4 +114,11 @@ func shutdown(connection *amqp.Connection) error {
 	fmt.Println("Connection closed.")
 	fmt.Println("Stopped Peril client...")
 	return nil
+}
+
+func handlerPause(gs *gamelogic.GameState) func(routing.PlayingState) {
+	return func(ps routing.PlayingState) {
+		defer fmt.Print("> ")
+		gs.HandlePause(ps)
+	}
 }

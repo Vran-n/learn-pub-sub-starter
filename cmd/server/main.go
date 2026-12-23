@@ -9,7 +9,9 @@ import (
 	"syscall"
 
 	"github.com/bootdotdev/learn-pub-sub-starter/internal/gamelogic"
+	"github.com/bootdotdev/learn-pub-sub-starter/internal/pubsub"
 	"github.com/bootdotdev/learn-pub-sub-starter/internal/pubsub/quickqueues"
+	"github.com/bootdotdev/learn-pub-sub-starter/internal/routing"
 	amqp "github.com/rabbitmq/amqp091-go"
 )
 
@@ -49,6 +51,15 @@ func onConnection(ctx context.Context, stop context.CancelFunc, anyErrors chan<-
 			anyErrors <- err
 			return
 		}
+
+		pubsub.DeclareThenBind(
+			connection,
+			routing.ExchangePerilTopic,
+			routing.GameLogSlug,
+			"gamelogs.*",
+			pubsub.Durable,
+		)
+
 		if err := gameplayloop(ctx, stop, channel); err != nil {
 			anyErrors <- err
 			return
@@ -68,12 +79,12 @@ quit:
 		switch cmd {
 		case "pause":
 			fmt.Println("Sending pause message.")
-			if err := quickqueues.PublishJSONIsPaused(ctx, channel, true); err != nil {
+			if err := quickqueues.PublishIsPaused(ctx, channel, true); err != nil {
 				return err
 			}
 		case "resume":
 			fmt.Println("Sending resume message.")
-			if err := quickqueues.PublishJSONIsPaused(ctx, channel, false); err != nil {
+			if err := quickqueues.PublishIsPaused(ctx, channel, false); err != nil {
 				return err
 			}
 		case "quit":

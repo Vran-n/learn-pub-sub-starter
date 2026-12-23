@@ -9,7 +9,7 @@ import (
 	amqp "github.com/rabbitmq/amqp091-go"
 )
 
-func PublishJSONIsPaused(ctx context.Context, ch *amqp.Channel, is_paused bool) error {
+func PublishIsPaused(ctx context.Context, ch *amqp.Channel, is_paused bool) error {
 	if err := pubsub.PublishJSON(
 		ctx,
 		ch,
