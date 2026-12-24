@@ -42,7 +42,12 @@ func run(ctx context.Context, stop context.CancelFunc, anyErrors chan error) err
 	}
 }
 
-func onConnection(ctx context.Context, stop context.CancelFunc, connection *amqp.Connection, anyErrors chan<- error) {
+func onConnection(
+	ctx context.Context,
+	stop context.CancelFunc,
+	connection *amqp.Connection,
+	anyErrors chan<- error,
+) {
 	go func() {
 		username, err := gamelogic.ClientWelcome()
 		if err != nil {
@@ -50,38 +55,34 @@ func onConnection(ctx context.Context, stop context.CancelFunc, connection *amqp
 			return
 		}
 		gamestate := gamelogic.NewGameState(username)
-		// pause
-		if err := pubsub.SubscribeJSON(
-			connection,
-			routing.ExchangePerilDirect,
-			"pause."+username,
-			routing.PauseKey,
-			pubsub.Transient,
-			handlerPause(gamestate),
-		); err != nil {
+		if err := subscribes(ctx, connection, gamestate); err != nil {
 			anyErrors <- err
 			return
 		}
-		// moves
-		if err := pubsub.SubscribeJSON(
+		if err := gameplayloop(
+			ctx,
+			stop,
 			connection,
-			routing.ExchangePerilTopic,
-			"army_moves."+username,
-			"army_moves.*",
-			pubsub.Transient,
-			handlerMove(gamestate),
+			username,
+			gamestate,
 		); err != nil {
-			anyErrors <- err
-			return
-		}
-		if err := gameplayloop(ctx, stop, connection, username, gamestate); err != nil {
 			anyErrors <- err
 			return
 		}
 	}()
 }
 
-func gameplayloop(ctx context.Context, stop context.CancelFunc, connection *amqp.Connection, username string, gamestate *gamelogic.GameState) error {
+func gameplayloop(
+	ctx context.Context,
+	stop context.CancelFunc,
+	connection *amqp.Connection,
+	username string,
+	gamestate *gamelogic.GameState,
+) error {
+	ch, err := connection.Channel()
+	if err != nil {
+		return err
+	}
 quit:
 	for {
 		userinputs := gamelogic.GetInput()
@@ -98,11 +99,6 @@ quit:
 				break
 			}
 			fmt.Printf("Moved units to %v\n", armyMove.ToLocation)
-			ch, err := connection.Channel()
-			if err != nil {
-				fmt.Println("Cannot open channel:", err)
-				break
-			}
 			if err := pubsub.PublishJSON(
 				ctx,
 				ch,
@@ -145,6 +141,52 @@ func shutdown(connection *amqp.Connection) error {
 	return nil
 }
 
+func subscribes(
+	ctx context.Context,
+	connection *amqp.Connection,
+	gamestate *gamelogic.GameState,
+) error {
+	username := gamestate.GetUsername()
+	ch, err := connection.Channel()
+	if err != nil {
+		return fmt.Errorf("open new channel: %w", err)
+	}
+	// pause
+	if err := pubsub.SubscribeJSON(
+		connection,
+		routing.ExchangePerilDirect,
+		"pause."+username,
+		routing.PauseKey,
+		pubsub.Transient,
+		handlerPause(gamestate),
+	); err != nil {
+		return fmt.Errorf("subscribe pause: %w", err)
+	}
+	// moves
+	if err := pubsub.SubscribeJSON(
+		connection,
+		routing.ExchangePerilTopic,
+		"army_moves."+username,
+		"army_moves.*",
+		pubsub.Transient,
+		handlerMove(ctx, gamestate, ch),
+	); err != nil {
+		return fmt.Errorf("subscribe army moves: %w", err)
+	}
+	// war
+	if err := pubsub.SubscribeJSON(
+		connection,
+		routing.ExchangePerilTopic,
+		"war",
+		"war.*",
+		pubsub.Durable,
+		handlerWar(gamestate),
+	); err != nil {
+		return fmt.Errorf("subscribe war: %w", err)
+	}
+	return nil
+}
+
 func handlerPause(gs *gamelogic.GameState) func(routing.PlayingState) pubsub.AckType {
 	return func(ps routing.PlayingState) pubsub.AckType {
 		defer fmt.Print("> ")
@@ -153,18 +195,54 @@ func handlerPause(gs *gamelogic.GameState) func(routing.PlayingState) pubsub.Ack
 	}
 }
 
-func handlerMove(gs *gamelogic.GameState) func(gamelogic.ArmyMove) pubsub.AckType {
+func handlerMove(ctx context.Context, gs *gamelogic.GameState, ch *amqp.Channel) func(gamelogic.ArmyMove) pubsub.AckType {
 	return func(move gamelogic.ArmyMove) pubsub.AckType {
 		defer fmt.Print("> ")
 		outcome := gs.HandleMove(move)
 		switch outcome {
 		case gamelogic.MoveOutComeSafe:
-			fallthrough
-		case gamelogic.MoveOutcomeMakeWar:
 			return pubsub.Ack
+		case gamelogic.MoveOutcomeMakeWar:
+			if err := pubsub.PublishJSON(
+				ctx,
+				ch,
+				routing.ExchangePerilTopic,
+				routing.WarRecognitionsPrefix+"."+move.Player.Username,
+				gamelogic.RecognitionOfWar{
+					Attacker: move.Player,
+					Defender: gs.GetPlayerSnap(),
+				},
+			); err != nil {
+				fmt.Printf("publish recognition of war: %s\n", err)
+				return pubsub.NackDiscard
+			}
+			return pubsub.NackRequeue
 		case gamelogic.MoveOutcomeSamePlayer:
-			fallthrough
+			return pubsub.NackDiscard
 		default:
+			fmt.Println("what the fuck")
+			return pubsub.NackDiscard
+		}
+	}
+}
+
+func handlerWar(gs *gamelogic.GameState) func(gamelogic.RecognitionOfWar) pubsub.AckType {
+	return func(rw gamelogic.RecognitionOfWar) pubsub.AckType {
+		defer fmt.Print("> ")
+		outcome, _, _ := gs.HandleWar(rw)
+		switch outcome {
+		case gamelogic.WarOutcomeOpponentWon:
+			fallthrough
+		case gamelogic.WarOutcomeYouWon:
+			fallthrough
+		case gamelogic.WarOutcomeDraw:
+			return pubsub.Ack
+		case gamelogic.WarOutcomeNotInvolved:
+			return pubsub.NackRequeue
+		case gamelogic.WarOutcomeNoUnits:
+			return pubsub.NackDiscard
+		default:
+			fmt.Println("what the fuck x2")
 			return pubsub.NackDiscard
 		}
 	}
