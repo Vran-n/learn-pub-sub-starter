@@ -214,9 +214,9 @@ func handlerMove(ctx context.Context, gs *gamelogic.GameState, ch *amqp.Channel)
 				},
 			); err != nil {
 				fmt.Printf("publish recognition of war: %s\n", err)
-				return pubsub.NackDiscard
+				return pubsub.NackRequeue
 			}
-			return pubsub.NackRequeue
+			return pubsub.Ack
 		case gamelogic.MoveOutcomeSamePlayer:
 			return pubsub.NackDiscard
 		default:
