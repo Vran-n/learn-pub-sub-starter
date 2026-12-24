@@ -8,6 +8,14 @@ import (
 	amqp "github.com/rabbitmq/amqp091-go"
 )
 
+type AckType int
+
+const (
+	Ack AckType = iota
+	NackRequeue
+	NackDiscard
+)
+
 func PublishJSON[T any](
 	ctx context.Context,
 	ch *amqp.Channel,
@@ -41,7 +49,7 @@ func SubscribeJSON[T any](
 	queueName,
 	key string,
 	queueType SimpleQueueType,
-	handler func(T),
+	handler func(T) AckType,
 ) error {
 	channel, queue, err := DeclareThenBind(
 		conn,
@@ -65,9 +73,20 @@ func SubscribeJSON[T any](
 			if err := json.Unmarshal(delivery.Body, &data); err != nil {
 				return fmt.Errorf("json unmarshal: %w", err)
 			}
-			handler(data)
-			if err := delivery.Ack(false); err != nil {
-				return fmt.Errorf("amqp delivery ack: %w", err)
+			ackType := handler(data)
+			switch ackType {
+			case Ack:
+				if err := delivery.Ack(false); err != nil {
+					return fmt.Errorf("amqp delivery ack: %w", err)
+				}
+			case NackRequeue:
+				if err := delivery.Nack(false, true); err != nil {
+					return fmt.Errorf("amqp delivery nack requeue: %w", err)
+				}
+			case NackDiscard:
+				if err := delivery.Nack(false, false); err != nil {
+					return fmt.Errorf("amqp delivery nack discard: %w", err)
+				}
 			}
 		}
 		return nil
