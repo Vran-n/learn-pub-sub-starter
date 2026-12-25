@@ -82,6 +82,8 @@ quit:
 			if err := quickqueues.PublishIsPaused(ctx, channel, false); err != nil {
 				return err
 			}
+		case "help":
+			gamelogic.PrintServerHelp()
 		case "quit":
 			break quit
 		default:
@@ -120,7 +122,7 @@ func handlerGameLog() func(routing.GameLog) pubsub.AckType {
 	return func(gamelog routing.GameLog) pubsub.AckType {
 		defer fmt.Print("> ")
 		if err := gamelogic.WriteLog(gamelog); err != nil {
-			return pubsub.NackDiscard
+			return pubsub.Ack
 		}
 		return pubsub.Ack
 	}

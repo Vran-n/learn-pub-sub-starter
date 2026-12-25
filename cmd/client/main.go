@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 
 	"github.com/bootdotdev/learn-pub-sub-starter/internal/gamelogic"
@@ -100,11 +101,8 @@ quit:
 				break
 			}
 			fmt.Printf("Moved units to %v\n", armyMove.ToLocation)
-			if err := pubsub.PublishJSON(
-				ctx,
-				ch,
-				routing.ExchangePerilTopic,
-				"army_moves."+username,
+			if err := pubsub.PublishJSON(ctx, ch, routing.ExchangePerilTopic,
+				routing.ArmyMovesPrefix+"."+username,
 				armyMove,
 			); err != nil {
 				fmt.Println("Cannot publish json:", err)
@@ -118,7 +116,20 @@ quit:
 		case "status":
 			gamestate.CommandStatus()
 		case "spam":
-			fmt.Println("Spamming not allowed yet!")
+			amt, err := strconv.Atoi(userinputs[1])
+			if err != nil {
+				fmt.Println("Unknown number:", err)
+				break
+			}
+			for range amt {
+				log := gamelogic.GetMaliciousLog()
+				if err := quickqueues.PublishGameLog(ctx, ch, username,
+					log,
+				); err != nil {
+					fmt.Println("Cannot publish json:", err)
+					break
+				}
+			}
 		case "help":
 			gamelogic.PrintClientHelp()
 		case "quit":
