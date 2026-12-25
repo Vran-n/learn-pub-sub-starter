@@ -46,19 +46,17 @@ func run(ctx context.Context, stop context.CancelFunc, anyErrors chan error) err
 func onConnection(ctx context.Context, stop context.CancelFunc, anyErrors chan<- error, connection *amqp.Connection) {
 	go func() {
 		gamelogic.PrintServerHelp()
-		channel, err := connection.Channel()
+		channel, _, err := pubsub.DeclareThenBind(
+			connection,
+			routing.ExchangePerilTopic,
+			routing.GameLogSlug,
+			routing.GameLogSlug+".*",
+			pubsub.Durable,
+		)
 		if err != nil {
 			anyErrors <- err
 			return
 		}
-
-		pubsub.DeclareThenBind(
-			connection,
-			routing.ExchangePerilTopic,
-			routing.GameLogSlug,
-			"gamelogs.*",
-			pubsub.Durable,
-		)
 
 		if err := gameplayloop(ctx, stop, channel); err != nil {
 			anyErrors <- err

@@ -10,6 +10,7 @@ import (
 
 	"github.com/bootdotdev/learn-pub-sub-starter/internal/gamelogic"
 	"github.com/bootdotdev/learn-pub-sub-starter/internal/pubsub"
+	"github.com/bootdotdev/learn-pub-sub-starter/internal/pubsub/quickqueues"
 	"github.com/bootdotdev/learn-pub-sub-starter/internal/routing"
 	amqp "github.com/rabbitmq/amqp091-go"
 )
@@ -169,7 +170,7 @@ func subscribes(
 		"army_moves."+username,
 		"army_moves.*",
 		pubsub.Transient,
-		handlerMove(ctx, gamestate, ch),
+		handlerMove(ctx, ch, gamestate),
 	); err != nil {
 		return fmt.Errorf("subscribe army moves: %w", err)
 	}
@@ -180,7 +181,7 @@ func subscribes(
 		"war",
 		"war.*",
 		pubsub.Durable,
-		handlerWar(gamestate),
+		handlerWar(ctx, ch, gamestate),
 	); err != nil {
 		return fmt.Errorf("subscribe war: %w", err)
 	}
@@ -195,7 +196,7 @@ func handlerPause(gs *gamelogic.GameState) func(routing.PlayingState) pubsub.Ack
 	}
 }
 
-func handlerMove(ctx context.Context, gs *gamelogic.GameState, ch *amqp.Channel) func(gamelogic.ArmyMove) pubsub.AckType {
+func handlerMove(ctx context.Context, ch *amqp.Channel, gs *gamelogic.GameState) func(gamelogic.ArmyMove) pubsub.AckType {
 	return func(move gamelogic.ArmyMove) pubsub.AckType {
 		defer fmt.Print("> ")
 		outcome := gs.HandleMove(move)
@@ -226,16 +227,31 @@ func handlerMove(ctx context.Context, gs *gamelogic.GameState, ch *amqp.Channel)
 	}
 }
 
-func handlerWar(gs *gamelogic.GameState) func(gamelogic.RecognitionOfWar) pubsub.AckType {
+func handlerWar(ctx context.Context, ch *amqp.Channel, gs *gamelogic.GameState) func(gamelogic.RecognitionOfWar) pubsub.AckType {
 	return func(rw gamelogic.RecognitionOfWar) pubsub.AckType {
 		defer fmt.Print("> ")
-		outcome, _, _ := gs.HandleWar(rw)
+		outcome, winner, loser := gs.HandleWar(rw)
 		switch outcome {
 		case gamelogic.WarOutcomeOpponentWon:
-			fallthrough
+			if err := quickqueues.PublishGameLog(ctx, ch, gs.GetUsername(),
+				fmt.Sprintf("%s won a war against %s\n", winner, loser),
+			); err != nil {
+				return pubsub.NackRequeue
+			}
+			return pubsub.Ack
 		case gamelogic.WarOutcomeYouWon:
-			fallthrough
+			if err := quickqueues.PublishGameLog(ctx, ch, gs.GetUsername(),
+				fmt.Sprintf("%s won a war against %s\n", winner, loser),
+			); err != nil {
+				return pubsub.NackRequeue
+			}
+			return pubsub.Ack
 		case gamelogic.WarOutcomeDraw:
+			if err := quickqueues.PublishGameLog(ctx, ch, gs.GetUsername(),
+				fmt.Sprintf("A war between %s and %s resulted in a draw\n", winner, loser),
+			); err != nil {
+				return pubsub.NackRequeue
+			}
 			return pubsub.Ack
 		case gamelogic.WarOutcomeNotInvolved:
 			return pubsub.NackRequeue
