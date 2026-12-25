@@ -55,6 +55,10 @@ func SubscribeGOB[T any](
 		return fmt.Errorf("declare then bind: %w", err)
 	}
 
+	if err := channel.Qos(10, 0, false); err != nil {
+		return fmt.Errorf("channel qos: %w", err)
+	}
+
 	dlvry, err := channel.Consume(queue.Name, "", false, false, false, false, nil)
 	if err != nil {
 		return fmt.Errorf("channel consume: %w", err)
