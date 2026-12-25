@@ -67,29 +67,36 @@ func SubscribeJSON[T any](
 		return fmt.Errorf("channel consume: %w", err)
 	}
 
-	go func() error {
+	errors := make(chan error, 1)
+	defer close(errors)
+	go func() {
 		for delivery := range dlvry {
 			var data T
 			if err := json.Unmarshal(delivery.Body, &data); err != nil {
-				return fmt.Errorf("json unmarshal: %w", err)
+				errors <- fmt.Errorf("json unmarshal: %w", err)
+				return
 			}
 			ackType := handler(data)
 			switch ackType {
 			case Ack:
 				if err := delivery.Ack(false); err != nil {
-					return fmt.Errorf("amqp delivery ack: %w", err)
+					errors <- fmt.Errorf("amqp delivery ack: %w", err)
+					return
 				}
 			case NackRequeue:
 				if err := delivery.Nack(false, true); err != nil {
-					return fmt.Errorf("amqp delivery nack requeue: %w", err)
+					errors <- fmt.Errorf("amqp delivery nack requeue: %w", err)
+					return
 				}
 			case NackDiscard:
 				if err := delivery.Nack(false, false); err != nil {
-					return fmt.Errorf("amqp delivery nack discard: %w", err)
+					errors <- fmt.Errorf("amqp delivery nack discard: %w", err)
+					return
 				}
 			}
 		}
-		return nil
+		errors <- nil
 	}()
-	return nil
+	go_err := <-errors
+	return go_err
 }

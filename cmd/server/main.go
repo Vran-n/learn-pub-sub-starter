@@ -46,18 +46,15 @@ func run(ctx context.Context, stop context.CancelFunc, anyErrors chan error) err
 func onConnection(ctx context.Context, stop context.CancelFunc, anyErrors chan<- error, connection *amqp.Connection) {
 	go func() {
 		gamelogic.PrintServerHelp()
-		channel, _, err := pubsub.DeclareThenBind(
-			connection,
-			routing.ExchangePerilTopic,
-			routing.GameLogSlug,
-			routing.GameLogSlug+".*",
-			pubsub.Durable,
-		)
+		channel, err := connection.Channel()
 		if err != nil {
 			anyErrors <- err
 			return
 		}
-
+		if err := subscribes(connection); err != nil {
+			anyErrors <- err
+			return
+		}
 		if err := gameplayloop(ctx, stop, channel); err != nil {
 			anyErrors <- err
 			return
@@ -103,4 +100,28 @@ func shutdown(connection *amqp.Connection) error {
 	fmt.Println("Connection closed.")
 	fmt.Println("Stopped Peril server...")
 	return nil
+}
+
+func subscribes(connection *amqp.Connection) error {
+	if err := pubsub.SubscribeGOB(
+		connection,
+		routing.ExchangePerilTopic,
+		routing.GameLogSlug,
+		routing.GameLogSlug+".*",
+		pubsub.Durable,
+		handlerGameLog(),
+	); err != nil {
+		return fmt.Errorf("subscribe game log: %w", err)
+	}
+	return nil
+}
+
+func handlerGameLog() func(routing.GameLog) pubsub.AckType {
+	return func(gamelog routing.GameLog) pubsub.AckType {
+		defer fmt.Print("> ")
+		if err := gamelogic.WriteLog(gamelog); err != nil {
+			return pubsub.NackDiscard
+		}
+		return pubsub.Ack
+	}
 }
